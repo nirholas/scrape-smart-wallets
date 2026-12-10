@@ -1,5 +1,5 @@
 /**
- * GMGN API Interceptor v3 — Paste in browser console on gmgn.ai
+ * GMGN API Interceptor v3 - Paste in browser console on gmgn.ai
  *
  * Hooks fetch() and XHR to passively capture ALL GMGN API responses.
  * Now correctly classifies wallet ranking endpoints vs token endpoints.
@@ -15,13 +15,13 @@
  *   Token rankings:  /defi/quotation/v1/rank/{chain}/swaps/{timeframe}
  *
  * Usage:
- *   GMGN.status()                 — capture counts
- *   GMGN.urls()                   — list all captured URLs
- *   GMGN.inspect(N)               — inspect Nth captured response
- *   GMGN.wallets()                — show all captured wallet addresses
- *   GMGN.dump()                   — export all data as JSON
- *   GMGN.dumpCSV()                — export wallets as CSV
- *   GMGN.clear()                  — reset everything
+ *   GMGN.status()                 - capture counts
+ *   GMGN.urls()                   - list all captured URLs
+ *   GMGN.inspect(N)               - inspect Nth captured response
+ *   GMGN.wallets()                - show all captured wallet addresses
+ *   GMGN.dump()                   - export all data as JSON
+ *   GMGN.dumpCSV()                - export wallets as CSV
+ *   GMGN.clear()                  - reset everything
  */
 
 (() => {
@@ -252,6 +252,31 @@
     return origSend.apply(this, arguments);
   };
 
+  // ── Wallet bucket lookup ─────────────────────────────────────────────
+  // Short names are the ones the README documents; the internal names
+  // ('SmartMoney', 'walletsByKOL') keep working.
+  var BUCKET_ALIASES = {
+    smart: 'walletsBySmartMoney',
+    launchpad: 'walletsByLaunchpad',
+    kol: 'walletsByKOL',
+    sniper: 'walletsBySniper',
+    fresh: 'walletsByFreshWallet',
+    live: 'walletsByLive',
+    topdev: 'walletsByTopDev',
+    followed: 'walletsByTopFollowed',
+    renamed: 'walletsByTopRenamed',
+    all: 'walletsAll',
+  };
+
+  function walletBucket(type) {
+    if (!type) return captured.walletsAll;
+    var key = BUCKET_ALIASES[String(type).toLowerCase()] || (captured['walletsBy' + type] ? 'walletsBy' + type : type);
+    if (key.indexOf('walletsBy') !== 0 && key !== 'walletsAll') key = null;
+    if (key && Array.isArray(captured[key])) return captured[key];
+    console.warn('[GMGN] Unknown wallet bucket "' + type + '". Use one of: ' + Object.keys(BUCKET_ALIASES).join(', '));
+    return [];
+  }
+
   // ── Public API ───────────────────────────────────────────────────────
   window.GMGN = {
     captured: captured,
@@ -308,7 +333,7 @@
     },
 
     wallets: function(type) {
-      var source = type ? (captured['walletsBy' + type] || captured[type] || []) : captured.walletsAll;
+      var source = walletBucket(type);
       var addrs = source.map(function(w) { return extractWalletAddress(w); }).filter(Boolean);
       console.log(addrs.length + ' wallet addresses:');
       addrs.forEach(function(a, i) { console.log(i + ': ' + a); });
@@ -316,7 +341,7 @@
     },
 
     walletTable: function(type) {
-      var source = type ? (captured['walletsBy' + type] || []) : captured.walletsAll;
+      var source = walletBucket(type);
       console.table(source.slice(0, 50).map(function(w) {
         var name = w.twitter_name || w.twitter_username || w.name || w.ens || w.tag_rank || '';
         var twitter = w.twitter_username || w.twitter_name || '';
@@ -334,7 +359,7 @@
 
     // Show all field names from the first wallet object (to see what GMGN returns)
     fields: function(type) {
-      var source = type ? (captured['walletsBy' + type] || []) : captured.walletsAll;
+      var source = walletBucket(type);
       if (source.length === 0) { console.warn('No wallets captured yet'); return []; }
       var keys = Object.keys(source[0]);
       console.log('Wallet object has ' + keys.length + ' fields:', keys.join(', '));
@@ -361,7 +386,7 @@
     },
 
     dumpCSV: function(type) {
-      var source = type ? (captured['walletsBy' + type] || []) : captured.walletsAll;
+      var source = walletBucket(type);
       if (source.length === 0) { console.warn('No wallets to export'); return; }
       var keys = Object.keys(source[0]);
       var csv = keys.join(',') + '\n' + source.map(function(w) {
@@ -393,7 +418,7 @@
     },
   };
 
-  console.log('%c[GMGN Interceptor v3] Ready — capturing API traffic', 'color: #00ff88; font-weight: bold; font-size: 14px;');
+  console.log('%c[GMGN Interceptor v3] Ready - capturing API traffic', 'color: #00ff88; font-weight: bold; font-size: 14px;');
   console.log('Commands: GMGN.status() | GMGN.urls() | GMGN.inspect(N) | GMGN.wallets() | GMGN.walletTable() | GMGN.dump()');
   console.log('Wallet endpoints: /rank/{chain}/wallets/7d?tag={tabType}');
 })();

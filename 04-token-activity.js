@@ -1,20 +1,24 @@
 /**
- * GMGN Token Activity Scraper — Paste in browser console on gmgn.ai
+ * GMGN Token Activity Scraper v4 - Paste in browser console on gmgn.ai
  *
- * Scrapes trending tokens, new pairs, and token-level smart money activity.
+ * Scrapes trending tokens (5m/1h/6h/24h), new pairs, the radar (list + 6 signal
+ * types), live DEX trades, followed-wallet trades and token-level smart money activity.
  * Works on both /discover and /trade/[token] pages.
  *
- * Prerequisites: 01-api-interceptor.js must be running first.
+ * Prerequisites: none. Paste 01.js (interceptor) first if you also want passive capture.
  *
  * Usage:
- *   1. Navigate to https://gmgn.ai/discover?chain=sol or https://gmgn.ai/trade/sol/[token]
- *   2. Ensure 01-api-interceptor.js is active
- *   3. Paste this script
- *   4. Run: Tokens.scrapeTrending()       — scrape trending tokens list
- *   5. Run: Tokens.scrapeNewPairs()       — scrape new token creations
- *   6. Run: Tokens.analyzeToken('addr')   — deep analysis of one token
- *   7. Run: Tokens.analyzeSmartFlow()     — find tokens smart money is buying
- *   8. Run: Tokens.dump()                 — export all results
+ *   Tokens.scrapeTrending()              - all timeframes (5m, 1h, 6h, 24h)
+ *   Tokens.scrapeTrending('1h')          - one timeframe
+ *   Tokens.scrapeTrending(['5m', '1h'])  - several timeframes
+ *   Tokens.scrapeNewPairs()              - new token creations
+ *   Tokens.scrapeRadar()                 - radar list + all 6 signal types
+ *   Tokens.scrapeDexTrades()             - live DEX trades (24h window)
+ *   Tokens.scrapeFollowTrades()          - followed wallet trades
+ *   Tokens.analyzeToken('addr')          - holders, trades, smart money, security
+ *   Tokens.analyzeSmartFlow()            - tokens smart money is accumulating
+ *   Tokens.dump()                        - export all results
+ *   Tokens.status()                      - summary
  */
 
 (() => {
@@ -23,6 +27,9 @@
   const results = {
     trending: [],
     newPairs: [],
+    radar: { list: [], detail: {} },   // detail: signal type -> response data
+    dexTrades: [],
+    followTrades: [],
     tokenAnalysis: {},  // tokenAddr → { info, holders, trades, smartActivity }
     smartFlow: [],       // tokens smart money is accumulating
     meta: { chain: '', startedAt: '' },
@@ -37,43 +44,79 @@
            window.location.pathname.match(/\/trade\/(\w+)\//)?.[1] || 'sol';
   }
 
-  // ── Direct API fetch (uses same session cookies) ─────────────────────
-  async function gmgnFetch(path) {
-    try {
-      const resp = await fetch(`https://gmgn.ai${path}`, {
-        credentials: 'include',
-        headers: { 'Accept': 'application/json' },
-      });
-      if (!resp.ok) return null;
-      return await resp.json();
-    } catch (e) {
-      console.warn(`[Tokens] Fetch failed: ${path}`, e.message);
-      return null;
+  // ── Direct API fetch with retry (uses the page's session cookies) ───
+  // HTTP 429 and 5xx are retried up to `retries` attempts with 2s, 4s, 8s backoff plus jitter.
+  // Other non-OK statuses return null at once.
+  async function gmgnFetch(path, retries = 3) {
+    for (let attempt = 1; attempt <= retries; attempt++) {
+      try {
+        const resp = await fetch(`https://gmgn.ai${path}`, {
+          credentials: 'include',
+          headers: { 'Accept': 'application/json' },
+        });
+        if (resp.status === 429 || resp.status >= 500) {
+          const delay = Math.pow(2, attempt) * 1000 + rand(0, 500);
+          console.warn(`[Tokens] HTTP ${resp.status} - retrying in ${(delay / 1000).toFixed(1)}s (attempt ${attempt}/${retries})`);
+          await sleep(delay);
+          continue;
+        }
+        if (!resp.ok) { console.warn(`[Tokens] HTTP ${resp.status}: ${path.split('?')[0]}`); return null; }
+        return await resp.json();
+      } catch (e) {
+        if (attempt < retries) {
+          const backoff = Math.pow(2, attempt) * 1000;
+          console.warn(`[Tokens] Fetch error - retrying in ${(backoff / 1000).toFixed(1)}s`, e.message);
+          await sleep(backoff);
+        } else {
+          console.warn(`[Tokens] Fetch failed after ${retries} attempts: ${path.split('?')[0]}`, e.message);
+          return null;
+        }
+      }
     }
+    return null;
+  }
+
+  function extractList(json) {
+    const d = json?.data;
+    if (!d) return [];
+    if (Array.isArray(d)) return d;
+    for (const key of ['rank', 'tokens', 'list', 'trades', 'history', 'items', 'signals']) {
+      if (Array.isArray(d[key])) return d[key];
+    }
+    for (const key of Object.keys(d)) {
+      if (Array.isArray(d[key]) && d[key].length > 0) return d[key];
+    }
+    return [];
   }
 
   // ── Scrape trending tokens ───────────────────────────────────────────
-  async function scrapeTrending(timeframe = '1h') {
+  const TIMEFRAMES = ['5m', '1h', '6h', '24h'];
+
+  async function scrapeTrending(timeframes) {
     const chain = getChain();
     results.meta.chain = chain;
     results.meta.startedAt = new Date().toISOString();
 
-    console.log(`[Tokens] Fetching trending tokens (${chain}, ${timeframe})...`);
+    const frames = timeframes === undefined ? TIMEFRAMES : [].concat(timeframes);
+    const bad = frames.filter(tf => !TIMEFRAMES.includes(tf));
+    if (bad.length) throw new Error(`[Tokens] Unsupported timeframe: ${bad.join(', ')}. Supported: ${TIMEFRAMES.join(', ')}`);
 
-    // Try multiple API patterns GMGN uses
-    const paths = [
-      `/defi/quotation/v1/rank/${chain}/swaps/${timeframe}?orderby=swaps&direction=desc&limit=100`,
-      `/defi/quotation/v1/rank/${chain}/volume/${timeframe}?limit=100`,
-      `/defi/quotation/v1/rank/${chain}/smart_buy/${timeframe}?limit=100`,
-      `/api/v1/rank/${chain}/trending?timeframe=${timeframe}&limit=100`,
-    ];
+    console.log(`[Tokens] Fetching trending tokens (${chain}, ${frames.join('/')})...`);
 
     const allTokens = new Map();
 
-    for (const path of paths) {
-      const json = await gmgnFetch(path);
-      if (json?.data) {
-        const list = json.data.rank || json.data.tokens || (Array.isArray(json.data) ? json.data : []);
+    for (const timeframe of frames) {
+      // Try multiple API patterns GMGN uses
+      const paths = [
+        `/defi/quotation/v1/rank/${chain}/swaps/${timeframe}?orderby=swaps&direction=desc&limit=100`,
+        `/defi/quotation/v1/rank/${chain}/volume/${timeframe}?limit=100`,
+        `/defi/quotation/v1/rank/${chain}/smart_buy/${timeframe}?limit=100`,
+        `/api/v1/rank/${chain}/trending?timeframe=${timeframe}&limit=100`,
+      ];
+
+      for (const path of paths) {
+        const json = await gmgnFetch(path);
+        const list = extractList(json);
         list.forEach(t => {
           const addr = t.address || t.mint || t.token_address;
           if (!addr) return;
@@ -97,18 +140,20 @@
             smartSells: t.smart_sell_count ?? t.smart_sells ?? existing.smartSells ?? null,
             createdAt: t.created_timestamp ?? t.open_timestamp ?? existing.createdAt ?? null,
             logo: t.logo ?? t.logo_url ?? existing.logo ?? null,
+            timeframes: [...new Set([...(existing.timeframes || []), timeframe])],
             _chain: chain,
           });
         });
-        console.log(`[Tokens] API path returned ${list.length} tokens`);
+        if (json?.data) console.log(`[Tokens] ${timeframe}: API path returned ${list.length} tokens`);
+        await sleep(rand(300, 700));
       }
-      await sleep(rand(300, 700));
     }
 
-    // Also pull from interceptor
-    (window.GMGN?.captured?.trendingTokens || []).forEach(t => {
-      if (t.address && !allTokens.has(t.address)) {
-        allTokens.set(t.address, { ...t, _chain: chain });
+    // Also pull token rankings the interceptor (01.js) captured passively
+    (window.GMGN?.captured?.tokensAll || []).forEach(t => {
+      const addr = t.address || t.mint || t.token_address;
+      if (addr && !allTokens.has(addr)) {
+        allTokens.set(addr, { ...t, address: addr, _chain: chain });
       }
     });
 
@@ -132,7 +177,7 @@
     for (const path of paths) {
       const json = await gmgnFetch(path);
       if (json?.data) {
-        const list = json.data.rank || json.data.tokens || (Array.isArray(json.data) ? json.data : []);
+        const list = extractList(json);
         list.forEach(t => {
           const addr = t.address || t.mint || t.token_address;
           if (addr) {
@@ -162,6 +207,47 @@
     results.newPairs = [...pairs.values()];
     console.log(`%c[Tokens] ✅ ${results.newPairs.length} new pairs`, 'color: #ffca47; font-weight: bold;');
     return results.newPairs;
+  }
+
+  // ── Radar: list + every signal type ──────────────────────────────────
+  const RADAR_SIGNALS = ['gold_dog', 'smart_money', 'kol_buy', 'fresh_wallet', 'sniper', 'whale_buy'];
+
+  async function scrapeRadar() {
+    const chain = getChain();
+    console.log(`[Tokens] Fetching radar (${chain})...`);
+
+    const list = await gmgnFetch(`/vas/api/v1/radar/list?chain=${chain}`);
+    results.radar.list = extractList(list);
+    await sleep(rand(300, 700));
+
+    for (const type of RADAR_SIGNALS) {
+      const detail = await gmgnFetch(`/vas/api/v1/radar/detail?chain=${chain}&period=1d&type=${type}`);
+      if (detail?.data) results.radar.detail[type] = detail.data;
+      await sleep(rand(300, 700));
+    }
+
+    console.log(`%c[Tokens] ✅ Radar: ${results.radar.list.length} items, ${Object.keys(results.radar.detail).length}/${RADAR_SIGNALS.length} signal types`, 'color: #ffca47; font-weight: bold;');
+    return results.radar;
+  }
+
+  // ── Live DEX trades (24h window) ─────────────────────────────────────
+  async function scrapeDexTrades() {
+    const chain = getChain();
+    console.log(`[Tokens] Fetching DEX trades (${chain}, 24h)...`);
+    const json = await gmgnFetch(`/api/v1/dex_trades_polling?chain=${chain}&window=24h`);
+    results.dexTrades = extractList(json);
+    console.log(`%c[Tokens] ✅ ${results.dexTrades.length} DEX trades`, 'color: #ffca47; font-weight: bold;');
+    return results.dexTrades;
+  }
+
+  // ── Trades by wallets you follow on gmgn.ai ──────────────────────────
+  async function scrapeFollowTrades() {
+    const chain = getChain();
+    console.log(`[Tokens] Fetching followed wallet trades (${chain})...`);
+    const json = await gmgnFetch(`/vas/api/v1/follow/follow_wallet_trade_list?chain=${chain}`);
+    results.followTrades = extractList(json);
+    console.log(`%c[Tokens] ✅ ${results.followTrades.length} followed wallet trades`, 'color: #ffca47; font-weight: bold;');
+    return results.followTrades;
   }
 
   // ── Deep analysis of a single token ──────────────────────────────────
@@ -285,6 +371,9 @@
     results,
     scrapeTrending,
     scrapeNewPairs,
+    scrapeRadar,
+    scrapeDexTrades,
+    scrapeFollowTrades,
     analyzeToken,
     analyzeSmartFlow,
     dump,
@@ -293,6 +382,10 @@
         Chain: results.meta.chain || getChain(),
         'Trending Tokens': results.trending.length,
         'New Pairs': results.newPairs.length,
+        'Radar Items': results.radar.list.length,
+        'Radar Signal Types': Object.keys(results.radar.detail).length,
+        'DEX Trades': results.dexTrades.length,
+        'Follow Trades': results.followTrades.length,
         'Token Analyses': Object.keys(results.tokenAnalysis).length,
         'Smart Flow Tokens': results.smartFlow.length,
       });
@@ -314,5 +407,5 @@
   };
 
   console.log('%c[Token Scraper] ✅ Ready', 'color: #ffca47; font-weight: bold; font-size: 14px;');
-  console.log('Commands: Tokens.scrapeTrending() | Tokens.scrapeNewPairs() | Tokens.analyzeSmartFlow() | Tokens.analyzeToken(addr) | Tokens.dump()');
+  console.log('Commands: Tokens.scrapeTrending() | Tokens.scrapeRadar() | Tokens.scrapeDexTrades() | Tokens.scrapeFollowTrades() | Tokens.scrapeNewPairs() | Tokens.analyzeSmartFlow() | Tokens.analyzeToken(addr) | Tokens.dump()');
 })();

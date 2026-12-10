@@ -10,6 +10,7 @@ scrape-smart-wallets is an open-source repository by nirholas, part of the three
 - [Quick Start](https://github.com/nirholas/scrape-smart-wallets/blob/HEAD/README.md#quick-start)
 - [Scripts](https://github.com/nirholas/scrape-smart-wallets/blob/HEAD/README.md#scripts)
 - [Resilience](https://github.com/nirholas/scrape-smart-wallets/blob/HEAD/README.md#resilience)
+- [FAQ](https://github.com/nirholas/scrape-smart-wallets/blob/HEAD/README.md#faq)
 - [API Endpoints Used](https://github.com/nirholas/scrape-smart-wallets/blob/HEAD/README.md#api-endpoints-used)
 - [Reference](https://github.com/nirholas/scrape-smart-wallets/blob/HEAD/README.md#reference)
 - [Output](https://github.com/nirholas/scrape-smart-wallets/blob/HEAD/README.md#output)
